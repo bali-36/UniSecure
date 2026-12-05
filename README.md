@@ -63,11 +63,7 @@ The project plans to implement and document at least eight distinct issues, incl
 - **Admin:** `admin` / `Admin@123`
 - **Faculty:** `prof.ahmad` / `Faculty@123`, `prof.tariq` / `Faculty@123`
 - **Student:** `bilal` / `Student@123`, `huraira` / `Student@123`, `huzaifa` / `Student@123`
-
-## Documentation
-- Phase 1 Attack-Surface Map & Threat Model: `docs/UniSecure_Phase1_Attack_Surface_Threat_Model.docx`
-- Microsoft Threat Modeling Tool Model: `docs/unisecure_threat_model.tm7`
-- Phase 2 Structured Findings Log (PoC Evidence): `docs/UniSecure_Phase2_Findings_Log.docx`
+- 
 
 ## Ethics and scope
 Testing is restricted to the team's own local application and authorized test data. Do not test third-party production systems. Use synthetic records only.
