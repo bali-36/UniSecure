@@ -1,7 +1,7 @@
 -- Synthetic Seed Data for UniSecure (Phase 1)
 -- Passwords for all seeded accounts are initialized by database/init_db.py:
 --   admin / Admin@123
---   dr.sara / Faculty@123
+--   prof.ahmad / Faculty@123
 --   prof.tariq / Faculty@123
 --   bilal / Student@123
 --   huraira / Student@123

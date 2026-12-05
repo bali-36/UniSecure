@@ -1,7 +1,128 @@
-body {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+:root {
+  --uni-navy: #163a5f;
+  --uni-navy-hover: #0f2944;
+  --uni-bg: #f4f6f9;
+  --uni-surface: #ffffff;
+  --uni-surface-alt: #f8fafc;
+  --uni-border: #d9e2ec;
+  --uni-text: #102a43;
+  --uni-text-muted: #486581;
+  --uni-accent: #1d4ed8;
+  --uni-focus: #2563eb;
 }
 
-.card {
+::selection {
+  background-color: #dbeafe;
+  color: var(--uni-text);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--uni-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #bcccdc;
+  border-radius: 4px;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: var(--uni-bg);
+  color: var(--uni-text);
+  line-height: 1.5;
+}
+
+.uni-navbar {
+  background-color: var(--uni-navy);
+  border-bottom: 1px solid #0f2944;
+}
+
+.uni-panel {
+  background-color: var(--uni-surface);
+  border: 1px solid var(--uni-border);
   border-radius: 0.5rem;
+  box-shadow: 0 1px 3px rgba(16, 42, 67, 0.06);
+}
+
+.uni-panel-header {
+  padding: 0.875rem 1.25rem;
+  border-bottom: 1px solid var(--uni-border);
+  background-color: var(--uni-surface-alt);
+  border-top-left-radius: 0.5rem;
+  border-top-right-radius: 0.5rem;
+}
+
+.uni-panel-body {
+  padding: 1.25rem;
+}
+
+.uni-heading {
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--uni-text);
+}
+
+.uni-subheading {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--uni-text);
+  margin: 0;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-primary {
+  background-color: var(--uni-navy);
+  border-color: var(--uni-navy);
+  transition: background-color 180ms ease-out, border-color 180ms ease-out;
+}
+
+.btn-primary:hover,
+.btn-primary:focus-visible {
+  background-color: var(--uni-navy-hover);
+  border-color: var(--uni-navy-hover);
+}
+
+.btn-outline-primary {
+  color: var(--uni-navy);
+  border-color: var(--uni-navy);
+}
+
+.btn-outline-primary:hover {
+  background-color: var(--uni-navy);
+  border-color: var(--uni-navy);
+  color: #ffffff;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--uni-focus);
+  outline-offset: 2px;
+}
+
+.role-pill {
+  background-color: #e0ecff;
+  color: #102a43;
+  font-weight: 600;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.table > :not(caption) > * > * {
+  padding: 0.65rem 0.75rem;
+  vertical-align: middle;
 }

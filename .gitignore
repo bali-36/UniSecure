@@ -15,6 +15,7 @@ instance/
 *.sqlite
 *.sqlite3
 uploads/*
+docs/*
 !uploads/.gitkeep
 
 # IDE / OS

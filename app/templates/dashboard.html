@@ -1,125 +1,316 @@
 {% extends "base.html" %}
 {% block title %}Dashboard – UniSecure{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
   <div>
-    <h3 class="mb-0">Welcome, {{ user.full_name }}</h3>
-    <small class="text-muted">Role: {{ user.role }} | ID: {{ user.identifier_no }}</small>
+    <h1 class="uni-heading mb-1">Welcome, {{ user.full_name }}</h1>
+    <p class="text-muted small mb-0 tabular-nums">Role: {{ user.role }} &middot; ID: {{ user.identifier_no }} &middot; Email: {{ user.email }}</p>
   </div>
   <a class="btn btn-outline-primary btn-sm" href="{{ url_for('web.courses') }}">Browse Course Catalog</a>
 </div>
 
 {% if user.role == 'student' %}
-<div class="row g-3 mb-4">
-  <div class="col-md-6">
-    <div class="card h-100"><div class="card-body">
-      <h5>My Enrollments</h5>
-      <ul class="list-group list-group-flush">
-        {% for e in enrollments %}
-        <li class="list-group-item d-flex justify-content-between">
-          <span>{{ e.code }} – {{ e.title }} ({{ e.semester }})</span>
-          <span class="badge bg-secondary">{{ e.status }}</span>
-        </li>
-        {% else %}
-        <li class="list-group-item text-muted">No enrollments yet.</li>
-        {% endfor %}
-      </ul>
-    </div></div>
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">My Enrollments</h2></div>
+      <div class="uni-panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover mb-0">
+            <thead><tr><th>Course</th><th>Semester</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {% for e in enrollments %}
+              <tr>
+                <td>{{ e.code }} &ndash; {{ e.title }}</td>
+                <td class="tabular-nums">{{ e.semester }}</td>
+                <td><span class="badge text-bg-secondary">{{ e.status }}</span></td>
+                <td>
+                  <form method="post" action="{{ url_for('web.unenroll_web', enrollment_id=e.id) }}" class="m-0">
+                    <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Unenroll from {{ e.code }}">Unenroll</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="text-muted">No course enrollments yet. Visit the Course Catalog to enroll.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
-  <div class="col-md-6">
-    <div class="card h-100"><div class="card-body">
-      <h5>Published Grades</h5>
-      <ul class="list-group list-group-flush">
-        {% for g in grades %}
-        <li class="list-group-item d-flex justify-content-between">
-          <span>{{ g.code }} – {{ g.title }}</span>
-          <strong>{{ g.score }} ({{ g.letter_grade }})</strong>
-        </li>
-        {% else %}
-        <li class="list-group-item text-muted">No published grades yet.</li>
-        {% endfor %}
-      </ul>
-    </div></div>
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Published Grades</h2></div>
+      <div class="uni-panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover mb-0">
+            <thead><tr><th>Course</th><th class="text-end">Score</th><th class="text-end">Grade</th></tr></thead>
+            <tbody>
+              {% for g in grades %}
+              <tr>
+                <td>{{ g.code }} &ndash; {{ g.title }}</td>
+                <td class="text-end tabular-nums">{{ g.score }}</td>
+                <td class="text-end fw-semibold">{{ g.letter_grade }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="3" class="text-muted">No published grades available yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
-{% elif user.role == 'faculty' %}
-<div class="card mb-4"><div class="card-body">
-  <h5>Assigned Course Enrollments</h5>
-  <table class="table table-sm mb-0">
-    <thead><tr><th>Course</th><th>Student</th><th>ID</th><th>Status</th></tr></thead>
-    <tbody>
-      {% for e in enrollments %}
-      <tr><td>{{ e.code }} – {{ e.title }}</td><td>{{ e.student_name }}</td><td>{{ e.identifier_no }}</td><td>{{ e.status }}</td></tr>
-      {% else %}
-      <tr><td colspan="4" class="text-muted">No assigned students.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div></div>
-{% elif user.role == 'admin' %}
-<div class="row g-3 mb-4">
-  <div class="col-md-5">
-    <div class="card h-100"><div class="card-body">
-      <h5>User Accounts</h5>
-      <table class="table table-sm mb-0">
-        <thead><tr><th>User</th><th>Role</th><th>ID</th></tr></thead>
-        <tbody>
-          {% for u in users_list %}
-          <tr><td>{{ u.username }}</td><td>{{ u.role }}</td><td>{{ u.identifier_no }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div></div>
+
+<section class="uni-panel mb-4">
+  <div class="uni-panel-header"><h2 class="uni-subheading">Account Profile</h2></div>
+  <div class="uni-panel-body">
+    <form method="post" action="{{ url_for('web.update_profile_web') }}" class="row g-3 align-items-end">
+      <div class="col-md-5">
+        <label class="form-label small fw-semibold" for="prof-name">Full Name</label>
+        <input id="prof-name" class="form-control form-control-sm" name="full_name" value="{{ user.full_name }}" required>
+      </div>
+      <div class="col-md-5">
+        <label class="form-label small fw-semibold" for="prof-email">Email</label>
+        <input id="prof-email" class="form-control form-control-sm" type="email" name="email" value="{{ user.email }}" required>
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-primary btn-sm w-100" type="submit">Save Profile</button>
+      </div>
+    </form>
   </div>
-  <div class="col-md-7">
-    <div class="card h-100"><div class="card-body">
-      <h5>Recent Audit Activity</h5>
+</section>
+
+{% elif user.role == 'faculty' %}
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Assigned Course Enrollments</h2></div>
+      <div class="uni-panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-hover mb-0">
+            <thead><tr><th>Course</th><th>Student</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {% for e in enrollments %}
+              <tr>
+                <td>{{ e.code }}</td>
+                <td>{{ e.student_name }} <span class="text-muted small tabular-nums">({{ e.identifier_no }})</span></td>
+                <td><span class="badge text-bg-secondary">{{ e.status }}</span></td>
+                <td>
+                  {% if e.status == 'pending' %}
+                  <form method="post" action="{{ url_for('web.approve_enrollment_web', enrollment_id=e.id) }}" class="m-0">
+                    <button class="btn btn-sm btn-outline-primary" type="submit">Approve</button>
+                  </form>
+                  {% else %}
+                  <span class="text-muted small">Active</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="text-muted">No students assigned to your courses.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Gradebook Management</h2></div>
+      <div class="uni-panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <thead><tr><th>Course</th><th>Student</th><th>Score / Letter</th><th>Save</th></tr></thead>
+            <tbody>
+              {% for fg in faculty_grades %}
+              <tr>
+                <td>{{ fg.code }}</td>
+                <td>{{ fg.student_name }}</td>
+                <td colspan="2">
+                  <form method="post" action="{{ url_for('web.update_grade_web', grade_id=fg.grade_id) }}" class="d-flex align-items-center gap-2">
+                    <input class="form-control form-control-sm tabular-nums" style="width: 72px;" type="number" step="0.5" name="score" value="{{ fg.score }}" aria-label="Score">
+                    <input class="form-control form-control-sm" style="width: 56px;" name="letter_grade" value="{{ fg.letter_grade }}" aria-label="Letter grade">
+                    <div class="form-check m-0">
+                      <input class="form-check-input" type="checkbox" name="published" id="pub-{{ fg.grade_id }}" {% if fg.published %}checked{% endif %}>
+                      <label class="form-check-label small" for="pub-{{ fg.grade_id }}">Pub</label>
+                    </div>
+                    <button class="btn btn-sm btn-primary" type="submit">Save</button>
+                  </form>
+                </td>
+              </tr>
+              {% else %}
+              <tr><td colspan="4" class="text-muted">No grade entries found for your offerings.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+{% elif user.role == 'admin' %}
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">User Directory</h2></div>
+      <div class="uni-panel-body p-0">
+        <div class="table-responsive">
+          <table class="table table-sm table-hover mb-0">
+            <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>ID</th><th>Action</th></tr></thead>
+            <tbody>
+              {% for u in users_list %}
+              <tr>
+                <td>{{ u.full_name }}</td>
+                <td class="small">{{ u.username }}</td>
+                <td><span class="badge text-bg-secondary">{{ u.role }}</span></td>
+                <td class="tabular-nums small">{{ u.identifier_no }}</td>
+                <td>
+                  {% if u.role in ('student', 'faculty') %}
+                  <form method="post" action="{{ url_for('web.admin_delete_user_web', user_id=u.id) }}" class="m-0">
+                    <button class="btn btn-sm btn-outline-danger" type="submit" aria-label="Remove {{ u.username }}">Remove</button>
+                  </form>
+                  {% else %}
+                  <span class="text-muted small">Protected</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="col-lg-6">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Add Student or Faculty</h2></div>
+      <div class="uni-panel-body">
+        <form method="post" action="{{ url_for('web.admin_create_user_web') }}" class="row g-2">
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="adm-fullname">Full Name</label>
+            <input id="adm-fullname" class="form-control form-control-sm" name="full_name" required>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="adm-ident">Roll / Employee ID</label>
+            <input id="adm-ident" class="form-control form-control-sm tabular-nums" name="identifier_no" required>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold" for="adm-username">Username</label>
+            <input id="adm-username" class="form-control form-control-sm" name="username" required>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold" for="adm-role">Role</label>
+            <select id="adm-role" class="form-select form-select-sm" name="role">
+              <option value="student">Student</option>
+              <option value="faculty">Faculty</option>
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold" for="adm-password">Password</label>
+            <input id="adm-password" class="form-control form-control-sm" type="password" name="password" required>
+          </div>
+          <div class="col-md-8">
+            <label class="form-label small fw-semibold" for="adm-email">Email</label>
+            <input id="adm-email" class="form-control form-control-sm" type="email" name="email" required>
+          </div>
+          <div class="col-md-4 d-flex align-items-end">
+            <button class="btn btn-primary btn-sm w-100" type="submit">Add User</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+</div>
+
+<section class="uni-panel mb-4">
+  <div class="uni-panel-header"><h2 class="uni-subheading">Recent Audit Activity</h2></div>
+  <div class="uni-panel-body p-0">
+    <div class="table-responsive">
       <table class="table table-sm mb-0">
         <thead><tr><th>Action</th><th>Actor</th><th>Target</th><th>Details</th></tr></thead>
         <tbody>
           {% for a in audit_logs %}
-          <tr><td>{{ a.action }}</td><td>{{ a.actor_username or '-' }}</td><td>{{ a.target_type }}:{{ a.target_id }}</td><td>{{ a.details }}</td></tr>
+          <tr>
+            <td class="small fw-semibold">{{ a.action }}</td>
+            <td class="small">{{ a.actor_username or '-' }}</td>
+            <td class="small tabular-nums">{{ a.target_type }}:{{ a.target_id }}</td>
+            <td class="small text-muted">{{ a.details }}</td>
+          </tr>
           {% endfor %}
         </tbody>
       </table>
-    </div></div>
+    </div>
   </div>
-</div>
+</section>
 {% endif %}
 
-<div class="row g-3">
-  <div class="col-md-7">
-    <div class="card"><div class="card-body">
-      <h5>Course Notices</h5>
-      {% for o in offerings %}
-      <div class="border-bottom py-2">
-        <strong>{{ o.code }} – {{ o.title }}</strong> <span class="text-muted small">({{ o.faculty_name }})</span>
-        <p class="mb-0 small">{{ o.notice_board }}</p>
-      </div>
-      {% endfor %}
-    </div></div>
-  </div>
-  <div class="col-md-5">
-    <div class="card"><div class="card-body">
-      <h5>Documents</h5>
-      <ul class="list-group list-group-flush mb-3">
-        {% for d in documents %}
-        <li class="list-group-item d-flex justify-content-between align-items-center">
-          <span>{{ d.title }} <small class="text-muted">({{ d.visibility }})</small></span>
-          <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('web.download_document_web', doc_id=d.id) }}">Download</a>
-        </li>
+<div class="row g-4">
+  <div class="col-lg-7">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Course Notices</h2></div>
+      <div class="uni-panel-body">
+        {% for o in offerings %}
+        <div class="pb-3 mb-3 border-bottom">
+          <div class="d-flex justify-content-between align-items-baseline">
+            <strong>{{ o.code }} &ndash; {{ o.title }}</strong>
+            <span class="text-muted small">{{ o.faculty_name }}</span>
+          </div>
+          <div class="small mt-1">{{ o.notice_board | safe }}</div>
+          {% if user.role == 'admin' or (user.role == 'faculty' and o.faculty_id == user.id) %}
+          <form method="post" action="{{ url_for('web.update_notice_web', offering_id=o.offering_id) }}" class="d-flex gap-2 mt-2">
+            <input class="form-control form-control-sm" name="notice_board" value="{{ o.notice_board }}" aria-label="Course notice for {{ o.code }}">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Update Notice</button>
+          </form>
+          {% endif %}
+        </div>
         {% endfor %}
-      </ul>
-      <form method="post" action="{{ url_for('web.upload_document_web') }}" enctype="multipart/form-data">
-        <input class="form-control form-control-sm mb-2" name="title" placeholder="Document title">
-        <select class="form-select form-select-sm mb-2" name="visibility">
-          <option value="private">Private</option>
-          <option value="course">Course</option>
-        </select>
-        <input class="form-control form-control-sm mb-2" type="file" name="file" required>
-        <button class="btn btn-sm btn-primary" type="submit">Upload Document</button>
-      </form>
-    </div></div>
+      </div>
+    </section>
+  </div>
+  <div class="col-lg-5">
+    <section class="uni-panel h-100">
+      <div class="uni-panel-header"><h2 class="uni-subheading">Document Vault</h2></div>
+      <div class="uni-panel-body">
+        <ul class="list-group list-group-flush mb-3">
+          {% for d in documents %}
+          <li class="list-group-item px-0 d-flex justify-content-between align-items-center gap-2">
+            <div>
+              <div class="small fw-semibold">{{ d.title }}</div>
+              <div class="text-muted small">{{ d.filename }} &middot; {{ d.visibility }}</div>
+            </div>
+            <div class="d-flex gap-1">
+              <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('web.view_document_web', doc_id=d.id) }}">View</a>
+              <a class="btn btn-sm btn-outline-primary" href="{{ url_for('web.download_document_web', doc_id=d.id) }}">Download</a>
+            </div>
+          </li>
+          {% else %}
+          <li class="list-group-item px-0 text-muted small">No documents uploaded yet.</li>
+          {% endfor %}
+        </ul>
+        <form method="post" action="{{ url_for('web.upload_document_web') }}" enctype="multipart/form-data">
+          <div class="mb-2">
+            <label class="form-label small fw-semibold" for="doc-title">Document Title</label>
+            <input id="doc-title" class="form-control form-control-sm" name="title" placeholder="e.g., Phase 2 Lab Submission">
+          </div>
+          <div class="mb-2">
+            <label class="form-label small fw-semibold" for="doc-vis">Visibility</label>
+            <select id="doc-vis" class="form-select form-select-sm" name="visibility">
+              <option value="private">Private</option>
+              <option value="course">Course</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="doc-file">File</label>
+            <input id="doc-file" class="form-control form-control-sm" type="file" name="file" required>
+          </div>
+          <button class="btn btn-sm btn-primary w-100" type="submit">Upload Document</button>
+        </form>
+      </div>
+    </section>
   </div>
 </div>
 {% endblock %}

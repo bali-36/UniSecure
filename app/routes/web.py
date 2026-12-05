@@ -1,4 +1,4 @@
-"""Web UI routes for UniSecure (Phase 1 Vulnerable Skeleton)."""
+"""Web UI routes for UniSecure (Phase 2 Complete Vulnerable Version)."""
 
 import sqlite3
 from pathlib import Path
@@ -14,14 +14,22 @@ from flask import (
     session,
     url_for,
 )
+from werkzeug.security import generate_password_hash
 from werkzeug.utils import secure_filename
 
-from app.models.db import get_db, log_audit
+from app.models.db import (
+    create_course_with_offering,
+    delete_course_offering,
+    delete_user_account,
+    get_db,
+    log_audit,
+)
 from app.services.auth_service import (
     authenticate_user,
     load_current_user,
     login_required,
     register_student,
+    roles_required,
 )
 
 web_bp = Blueprint("web", __name__)
@@ -130,7 +138,7 @@ def dashboard():
     offerings = db.execute(
         """
         SELECT co.id AS offering_id, c.code, c.title, co.semester, co.schedule,
-               co.notice_board, u.full_name AS faculty_name
+               co.notice_board, co.faculty_id, u.full_name AS faculty_name
         FROM course_offerings co
         JOIN courses c ON c.id = co.course_id
         JOIN users u ON u.id = co.faculty_id
@@ -140,6 +148,7 @@ def dashboard():
 
     enrollments = []
     grades = []
+    faculty_grades = []
     users_list = []
     audit_logs = []
 
@@ -178,7 +187,32 @@ def dashboard():
             """,
             (user["id"],),
         ).fetchall()
+        faculty_grades = db.execute(
+            """
+            SELECT g.id AS grade_id, s.full_name AS student_name, s.identifier_no,
+                   c.code, g.score, g.letter_grade, g.published
+            FROM grades g
+            JOIN enrollments e ON e.id = g.enrollment_id
+            JOIN users s ON s.id = e.student_id
+            JOIN course_offerings co ON co.id = e.offering_id
+            JOIN courses c ON c.id = co.course_id
+            WHERE co.faculty_id = ?
+            ORDER BY c.code, s.full_name
+            """,
+            (user["id"],),
+        ).fetchall()
     else:
+        enrollments = db.execute(
+            """
+            SELECT e.id, s.full_name AS student_name, s.identifier_no,
+                   c.code, c.title, e.status
+            FROM enrollments e
+            JOIN users s ON s.id = e.student_id
+            JOIN course_offerings co ON co.id = e.offering_id
+            JOIN courses c ON c.id = co.course_id
+            ORDER BY e.id DESC
+            """
+        ).fetchall()
         users_list = db.execute(
             "SELECT id, username, full_name, role, identifier_no FROM users ORDER BY id"
         ).fetchall()
@@ -209,6 +243,7 @@ def dashboard():
         offerings=offerings,
         enrollments=enrollments,
         grades=grades,
+        faculty_grades=faculty_grades,
         documents=documents,
         users_list=users_list,
         audit_logs=audit_logs,
@@ -218,7 +253,7 @@ def dashboard():
 @web_bp.route("/courses")
 @login_required
 def courses():
-    """Course catalog page with search."""
+    """Course catalog page with search (VULN-04: unsafe SQL interpolation when q is set)."""
     user = load_current_user()
     q = (request.args.get("q") or "").strip()
     db = get_db()
@@ -230,20 +265,130 @@ def courses():
         JOIN courses c ON c.id = co.course_id
         JOIN users u ON u.id = co.faculty_id
     """
-    params: list = []
     if q:
-        sql += " WHERE c.code LIKE ? OR c.title LIKE ?"
-        like = f"%{q}%"
-        params.extend([like, like])
+        sql += f" WHERE c.code LIKE '%{q}%' OR c.title LIKE '%{q}%'"
     sql += " ORDER BY c.code"
-    rows = db.execute(sql, params).fetchall()
-    return render_template("courses.html", user=user, offerings=rows, q=q)
+    rows = db.execute(sql).fetchall()
+
+    faculty_list = []
+    student_enrollments = {}
+    if user["role"] == "admin":
+        faculty_list = db.execute(
+            "SELECT id, full_name FROM users WHERE role IN ('faculty', 'admin') ORDER BY id"
+        ).fetchall()
+    elif user["role"] == "student":
+        enr_rows = db.execute(
+            "SELECT id, offering_id FROM enrollments WHERE student_id = ?",
+            (user["id"],),
+        ).fetchall()
+        student_enrollments = {r["offering_id"]: r["id"] for r in enr_rows}
+
+    return render_template(
+        "courses.html",
+        user=user,
+        offerings=rows,
+        q=q,
+        faculty_list=faculty_list,
+        student_enrollments=student_enrollments,
+    )
+
+
+@web_bp.route("/courses/create", methods=["POST"])
+@roles_required("faculty", "admin")
+def create_course_web():
+    """Create a new course and offering from the web UI (faculty or admin)."""
+    user = load_current_user()
+    code = (request.form.get("code") or "").strip()
+    title = (request.form.get("title") or "").strip()
+    semester = (request.form.get("semester") or "Fall 2026").strip()
+    schedule = (request.form.get("schedule") or "TBD").strip()
+    description = (request.form.get("description") or "").strip()
+    credit_hours = request.form.get("credit_hours", type=int) or 3
+    capacity = request.form.get("capacity", type=int) or 40
+
+    if not code or not title:
+        flash("Course code and title are required.", "warning")
+        return redirect(url_for("web.courses"))
+
+    faculty_id = user["id"] if user["role"] == "faculty" else (request.form.get("faculty_id", type=int) or user["id"])
+    offering_id = create_course_with_offering(
+        code=code,
+        title=title,
+        credit_hours=credit_hours,
+        department_id=1,
+        description=description,
+        semester=semester,
+        faculty_id=faculty_id,
+        capacity=capacity,
+        schedule=schedule,
+    )
+    log_audit(
+        "COURSE_CREATED",
+        "course_offering",
+        offering_id,
+        f"Web created course {code.upper()} ({title})",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash(f"Added course {code.upper()} – {title}.", "success")
+    return redirect(url_for("web.courses"))
+
+
+@web_bp.route("/courses/<int:offering_id>/delete", methods=["POST"])
+@roles_required("faculty", "admin")
+def delete_course_web(offering_id: int):
+    """Remove a course offering from the web UI (faculty or admin)."""
+    user = load_current_user()
+    ok, msg = delete_course_offering(offering_id)
+    if not ok:
+        flash(msg, "warning")
+        return redirect(url_for("web.courses"))
+
+    log_audit(
+        "COURSE_DELETED",
+        "course_offering",
+        offering_id,
+        msg,
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash(msg, "info")
+    return redirect(url_for("web.courses"))
+
+
+@web_bp.route("/courses/<int:offering_id>/notice", methods=["POST"])
+@roles_required("faculty", "admin")
+def update_notice_web(offering_id: int):
+    """Update course notice board from UI (VULN-05: Stored XSS + VULN-06: no CSRF)."""
+    user = load_current_user()
+    notice = request.form.get("notice_board", "")
+    db = get_db()
+    offering = db.execute("SELECT * FROM course_offerings WHERE id = ?", (offering_id,)).fetchone()
+    if offering is None:
+        flash("Course offering not found.", "danger")
+        return redirect(url_for("web.dashboard"))
+    if user["role"] == "faculty" and offering["faculty_id"] != user["id"]:
+        flash("You are not assigned to this course.", "danger")
+        return redirect(url_for("web.dashboard"))
+
+    db.execute("UPDATE course_offerings SET notice_board = ? WHERE id = ?", (notice, offering_id))
+    db.commit()
+    log_audit(
+        "NOTICE_UPDATED",
+        "course_offering",
+        offering_id,
+        "Web notice updated",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash("Course notice updated.", "success")
+    return redirect(url_for("web.dashboard"))
 
 
 @web_bp.route("/enrollments/request", methods=["POST"])
 @login_required
 def request_enrollment_web():
-    """Submit enrollment request from web UI."""
+    """Submit enrollment request from web UI (VULN-06: no CSRF token)."""
     user = load_current_user()
     if user["role"] != "student":
         flash("Only students can submit self-enrollment requests.", "warning")
@@ -276,10 +421,143 @@ def request_enrollment_web():
     return redirect(url_for("web.dashboard"))
 
 
+@web_bp.route("/enrollments/<int:enrollment_id>/approve", methods=["POST"])
+@roles_required("faculty", "admin")
+def approve_enrollment_web(enrollment_id: int):
+    """Approve a pending enrollment from dashboard."""
+    user = load_current_user()
+    db = get_db()
+    db.execute("UPDATE enrollments SET status = 'enrolled' WHERE id = ?", (enrollment_id,))
+    db.commit()
+    log_audit(
+        "ENROLLMENT_APPROVED",
+        "enrollment",
+        enrollment_id,
+        "Approved enrollment via web UI",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash("Enrollment approved.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web_bp.route("/grades/<int:grade_id>/update", methods=["POST"])
+@roles_required("faculty", "admin")
+def update_grade_web(grade_id: int):
+    """Update and optionally publish a student grade from faculty dashboard."""
+    user = load_current_user()
+    score = request.form.get("score", type=float)
+    letter = (request.form.get("letter_grade") or "").strip()
+    published = 1 if request.form.get("published") == "on" else 0
+    db = get_db()
+    db.execute(
+        "UPDATE grades SET score = ?, letter_grade = ?, published = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?",
+        (score, letter, published, user["id"], grade_id),
+    )
+    db.commit()
+    log_audit(
+        "GRADE_UPDATED",
+        "grade",
+        grade_id,
+        f"Web grade update score={score} letter={letter} published={published}",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash("Grade saved.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web_bp.route("/profile/update", methods=["POST"])
+@login_required
+def update_profile_web():
+    """Update user profile (VULN-06: no CSRF token)."""
+    user = load_current_user()
+    full_name = (request.form.get("full_name") or user["full_name"]).strip()
+    email = (request.form.get("email") or user["email"]).strip().lower()
+    db = get_db()
+    db.execute("UPDATE users SET full_name = ?, email = ? WHERE id = ?", (full_name, email, user["id"]))
+    db.commit()
+    log_audit(
+        "PROFILE_UPDATED",
+        "user",
+        user["id"],
+        "Updated profile via web form",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash("Profile updated.", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web_bp.route("/admin/users/create", methods=["POST"])
+@roles_required("admin")
+def admin_create_user_web():
+    """Create a new student or faculty account from the Admin panel."""
+    admin_user = load_current_user()
+    username = (request.form.get("username") or "").strip()
+    email = (request.form.get("email") or "").strip().lower()
+    password = request.form.get("password") or ""
+    full_name = (request.form.get("full_name") or "").strip()
+    identifier_no = (request.form.get("identifier_no") or "").strip()
+    role = (request.form.get("role") or "student").strip()
+
+    if not all([username, email, password, full_name, identifier_no]) or role not in ("student", "faculty"):
+        flash("All fields are required and role must be student or faculty.", "warning")
+        return redirect(url_for("web.dashboard"))
+
+    db = get_db()
+    try:
+        cursor = db.execute(
+            """
+            INSERT INTO users
+                (username, email, password_hash, full_name, role, department_id, identifier_no)
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+            """,
+            (username, email, generate_password_hash(password), full_name, role, identifier_no),
+        )
+        db.commit()
+    except sqlite3.IntegrityError:
+        flash("Username, email, or identifier already exists.", "danger")
+        return redirect(url_for("web.dashboard"))
+
+    log_audit(
+        "ADMIN_USER_CREATED",
+        "user",
+        cursor.lastrowid,
+        f"Admin created {role} '{username}' via web panel",
+        actor_id=admin_user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash(f"Added {role} '{full_name}' ({username}).", "success")
+    return redirect(url_for("web.dashboard"))
+
+
+@web_bp.route("/admin/users/<int:user_id>/delete", methods=["POST"])
+@roles_required("admin")
+def admin_delete_user_web(user_id: int):
+    """Remove a student or faculty account from the Admin panel."""
+    admin_user = load_current_user()
+    ok, msg = delete_user_account(user_id, admin_user["id"])
+    if not ok:
+        flash(msg, "warning")
+        return redirect(url_for("web.dashboard"))
+
+    log_audit(
+        "ADMIN_USER_DELETED",
+        "user",
+        user_id,
+        msg,
+        actor_id=admin_user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash(msg, "info")
+    return redirect(url_for("web.dashboard"))
+
+
 @web_bp.route("/documents/upload", methods=["POST"])
 @login_required
 def upload_document_web():
-    """Handle document upload from dashboard."""
+    """Handle document upload from dashboard (VULN-08: unrestricted file types)."""
     user = load_current_user()
     uploaded = request.files.get("file")
     if not uploaded or not uploaded.filename:
@@ -329,13 +607,50 @@ def upload_document_web():
 @web_bp.route("/documents/<int:doc_id>/download")
 @login_required
 def download_document_web(doc_id: int):
-    """Download an authorized document from the web UI."""
-    user = load_current_user()
+    """Download a document from the web UI."""
     db = get_db()
     doc = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if doc is None:
         flash("Document not found.", "danger")
         return redirect(url_for("web.dashboard"))
-    if doc["visibility"] == "private" and doc["owner_id"] != user["id"] and user["role"] != "admin":
-        return "Forbidden", 403
     return send_file(doc["stored_path"], as_attachment=True, download_name=doc["filename"])
+
+
+@web_bp.route("/documents/<int:doc_id>/view")
+@login_required
+def view_document_web(doc_id: int):
+    """Serve uploaded file inline in browser (VULN-08: allows inline HTML/SVG execution)."""
+    db = get_db()
+    doc = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    if doc is None:
+        return "Document not found", 404
+    return send_file(doc["stored_path"], mimetype=doc["mime_type"], as_attachment=False)
+
+
+@web_bp.route("/enrollments/<int:enrollment_id>/unenroll", methods=["POST"])
+@login_required
+def unenroll_web(enrollment_id: int):
+    """Unenroll the current student (or admin) from a course."""
+    user = load_current_user()
+    db = get_db()
+    row = db.execute("SELECT * FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()
+    if row is None:
+        flash("Enrollment not found.", "warning")
+        return redirect(url_for("web.dashboard"))
+    if user["role"] == "student" and row["student_id"] != user["id"]:
+        return "Forbidden", 403
+    if user["role"] == "faculty":
+        return "Forbidden", 403
+
+    db.execute("DELETE FROM enrollments WHERE id = ?", (enrollment_id,))
+    db.commit()
+    log_audit(
+        "ENROLLMENT_REMOVED",
+        "enrollment",
+        enrollment_id,
+        f"Web unenroll from offering {row['offering_id']}",
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    flash("Unenrolled from course.", "info")
+    return redirect(url_for("web.dashboard"))

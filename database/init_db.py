@@ -10,7 +10,7 @@ SEED_PATH = Path(__file__).resolve().parent / "seed.sql"
 
 SEED_USERS = [
     (1, "admin", "admin@unisecure.local", "Admin@123", "System Administrator", "admin", 1, "ADM-001"),
-    (2, "dr.sara", "sara@unisecure.local", "Faculty@123", "Dr. Sara Malik", "faculty", 1, "FAC-101"),
+    (2, "prof.ahmad", "ahmad@unisecure.local", "Faculty@123", "Prof. Ahmad Nawaz", "faculty", 1, "FAC-101"),
     (3, "prof.tariq", "tariq@unisecure.local", "Faculty@123", "Prof. Tariq Mahmood", "faculty", 2, "FAC-102"),
     (4, "bilal", "bilal@unisecure.local", "Student@123", "Muhammad Bilal Badar", "student", 1, "231285"),
     (5, "huraira", "huraira@unisecure.local", "Student@123", "Abu Huraira", "student", 1, "231257"),

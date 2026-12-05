@@ -1,28 +1,97 @@
 {% extends "base.html" %}
-{% block title %}Courses – UniSecure{% endblock %}
+{% block title %}Course Catalog – UniSecure{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
-  <h3>Course Catalog</h3>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+  <h1 class="uni-heading mb-0">Course Catalog</h1>
   <form method="get" action="{{ url_for('web.courses') }}" class="d-flex gap-2">
-    <input class="form-control form-control-sm" name="q" value="{{ q }}" placeholder="Search code or title">
+    <input class="form-control form-control-sm" name="q" value="{{ q }}" placeholder="Search code or title" aria-label="Search courses">
     <button class="btn btn-sm btn-primary" type="submit">Search</button>
   </form>
 </div>
-<div class="row g-3">
+{% if user.role in ('faculty', 'admin') %}
+<section class="uni-panel mb-4">
+  <div class="uni-panel-header"><h2 class="uni-subheading">Add New Course</h2></div>
+  <div class="uni-panel-body">
+    <form method="post" action="{{ url_for('web.create_course_web') }}" class="row g-2">
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold" for="crs-code">Course Code</label>
+        <input id="crs-code" class="form-control form-control-sm" name="code" placeholder="CY-360" required>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold" for="crs-title">Course Title</label>
+        <input id="crs-title" class="form-control form-control-sm" name="title" placeholder="Cloud Security" required>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold" for="crs-sem">Semester</label>
+        <input id="crs-sem" class="form-control form-control-sm" name="semester" value="Fall 2026" required>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold" for="crs-cap">Capacity</label>
+        <input id="crs-cap" class="form-control form-control-sm tabular-nums" type="number" name="capacity" value="40" min="1" required>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold" for="crs-cred">Credits</label>
+        <input id="crs-cred" class="form-control form-control-sm tabular-nums" type="number" name="credit_hours" value="3" min="1" max="6" required>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold" for="crs-sched">Schedule</label>
+        <input id="crs-sched" class="form-control form-control-sm" name="schedule" value="Mon/Wed 11:30-13:00">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold" for="crs-desc">Description</label>
+        <input id="crs-desc" class="form-control form-control-sm" name="description" placeholder="Short course description">
+      </div>
+      {% if user.role == 'admin' %}
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold" for="crs-fac">Instructor</label>
+        <select id="crs-fac" class="form-select form-select-sm" name="faculty_id">
+          {% for f in faculty_list %}
+          <option value="{{ f.id }}">{{ f.full_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+      <div class="col-md-2 d-flex align-items-end">
+        <button class="btn btn-primary btn-sm w-100" type="submit">Add Course</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<div class="row g-4">
   {% for o in offerings %}
   <div class="col-md-4">
-    <div class="card h-100"><div class="card-body">
-      <h5>{{ o.code }} – {{ o.title }}</h5>
-      <p class="small text-muted mb-1">{{ o.semester }} | {{ o.schedule }} | Cap: {{ o.capacity }}</p>
-      <p class="small mb-2">Instructor: {{ o.faculty_name }}</p>
-      <p class="small">{{ o.description }}</p>
-      {% if user.role == 'student' %}
-      <form method="post" action="{{ url_for('web.request_enrollment_web') }}">
-        <input type="hidden" name="offering_id" value="{{ o.offering_id }}">
-        <button class="btn btn-sm btn-outline-primary" type="submit">Request Enrollment</button>
-      </form>
-      {% endif %}
-    </div></div>
+    <article class="uni-panel h-100 d-flex flex-column">
+      <div class="uni-panel-header">
+        <h2 class="uni-subheading">{{ o.code }} &ndash; {{ o.title }}</h2>
+      </div>
+      <div class="uni-panel-body d-flex flex-column flex-grow-1">
+        <p class="small text-muted mb-1 tabular-nums">{{ o.semester }} &middot; {{ o.schedule }} &middot; Cap: {{ o.capacity }}</p>
+        <p class="small mb-2">Instructor: {{ o.faculty_name }}</p>
+        <p class="small text-muted flex-grow-1">{{ o.description }}</p>
+        {% if user.role == 'student' %}
+          {% if o.offering_id in student_enrollments %}
+          <form method="post" action="{{ url_for('web.unenroll_web', enrollment_id=student_enrollments[o.offering_id]) }}" class="mt-2">
+            <button class="btn btn-sm btn-outline-danger w-100" type="submit">Unenroll</button>
+          </form>
+          {% else %}
+          <form method="post" action="{{ url_for('web.request_enrollment_web') }}" class="mt-2">
+            <input type="hidden" name="offering_id" value="{{ o.offering_id }}">
+            <button class="btn btn-sm btn-outline-primary w-100" type="submit">Enroll</button>
+          </form>
+          {% endif %}
+        {% elif user.role in ('faculty', 'admin') %}
+          <form method="post" action="{{ url_for('web.delete_course_web', offering_id=o.offering_id) }}" class="mt-2">
+            <button class="btn btn-sm btn-outline-danger w-100" type="submit" aria-label="Remove {{ o.code }}">Remove Course</button>
+          </form>
+        {% endif %}
+      </div>
+    </article>
+  </div>
+  {% else %}
+  <div class="col-12">
+    <div class="uni-panel p-4 text-muted">No matching course offerings found. Try clearing the search filter.</div>
   </div>
   {% endfor %}
 </div>
