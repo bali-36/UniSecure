@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Student Registration – UniSecure{% endblock %}
+{% block content %}
+<div class="row justify-content-center pt-2">
+  <div class="col-md-6 col-lg-5">
+    <section class="uni-panel">
+      <div class="uni-panel-header">
+        <h1 class="uni-subheading">Student Registration</h1>
+      </div>
+      <div class="uni-panel-body">
+        <form method="post" action="{{ url_for('web.register') }}">
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="reg-name">Full Name</label>
+            <input id="reg-name" class="form-control" name="full_name" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="reg-id">Roll / Identifier No</label>
+            <input id="reg-id" class="form-control tabular-nums" name="identifier_no" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="reg-user">Username</label>
+            <input id="reg-user" class="form-control" name="username" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="reg-email">University Email</label>
+            <input id="reg-email" class="form-control" type="email" name="email" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold" for="reg-pw">Password</label>
+            <input id="reg-pw" class="form-control" type="password" name="password" required>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Create Student Account</button>
+        </form>
+        <hr class="my-3">
+        <p class="small text-muted mb-0">Already registered? <a href="{{ url_for('web.login') }}">Return to sign in</a></p>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
