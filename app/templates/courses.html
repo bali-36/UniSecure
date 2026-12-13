@@ -13,6 +13,7 @@
   <div class="uni-panel-header"><h2 class="uni-subheading">Add New Course</h2></div>
   <div class="uni-panel-body">
     <form method="post" action="{{ url_for('web.create_course_web') }}" class="row g-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="col-md-2">
         <label class="form-label small fw-semibold" for="crs-code">Course Code</label>
         <input id="crs-code" class="form-control form-control-sm" name="code" placeholder="CY-360" required>
@@ -73,16 +74,19 @@
         {% if user.role == 'student' %}
           {% if o.offering_id in student_enrollments %}
           <form method="post" action="{{ url_for('web.unenroll_web', enrollment_id=student_enrollments[o.offering_id]) }}" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-sm btn-outline-danger w-100" type="submit">Unenroll</button>
           </form>
           {% else %}
           <form method="post" action="{{ url_for('web.request_enrollment_web') }}" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="offering_id" value="{{ o.offering_id }}">
             <button class="btn btn-sm btn-outline-primary w-100" type="submit">Enroll</button>
           </form>
           {% endif %}
         {% elif user.role in ('faculty', 'admin') %}
           <form method="post" action="{{ url_for('web.delete_course_web', offering_id=o.offering_id) }}" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-sm btn-outline-danger w-100" type="submit" aria-label="Remove {{ o.code }}">Remove Course</button>
           </form>
         {% endif %}

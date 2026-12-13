@@ -9,6 +9,7 @@
       </div>
       <div class="uni-panel-body">
         <form method="post" action="{{ url_for('web.register') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="mb-3">
             <label class="form-label small fw-semibold" for="reg-name">Full Name</label>
             <input id="reg-name" class="form-control" name="full_name" required>

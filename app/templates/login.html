@@ -9,6 +9,7 @@
       </div>
       <div class="uni-panel-body">
         <form method="post" action="{{ url_for('web.login') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="mb-3">
             <label class="form-label small fw-semibold" for="login-username">Username</label>
             <input id="login-username" class="form-control" name="username" autocomplete="username" required>

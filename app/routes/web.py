@@ -1,7 +1,8 @@
-"""Web UI routes for UniSecure (Phase 2 Complete Vulnerable Version)."""
+"""Hardened Web UI routes for UniSecure (Phase 3)."""
 
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 from flask import (
     Blueprint,
@@ -24,10 +25,14 @@ from app.models.db import (
     get_db,
     log_audit,
 )
+from app.routes.api import VALID_LETTERS, _can_access_document, _is_allowed_upload
 from app.services.auth_service import (
     authenticate_user,
+    clear_failed_logins,
+    is_rate_limited,
     load_current_user,
     login_required,
+    record_failed_login,
     register_student,
     roles_required,
 )
@@ -45,22 +50,23 @@ def index():
 
 @web_bp.route("/login", methods=["GET", "POST"])
 def login():
-    """Render and handle browser login form."""
+    """Render and handle browser login form with rate limiting."""
     if request.method == "POST":
+        client_ip = request.remote_addr or "127.0.0.1"
+        if is_rate_limited(client_ip):
+            flash("Too many failed login attempts. Please wait a minute.", "danger")
+            return render_template("login.html"), 429
+
         username = (request.form.get("username") or "").strip()
         password = request.form.get("password") or ""
         user = authenticate_user(username, password)
         if user is None:
-            log_audit(
-                "LOGIN_FAILED",
-                "auth",
-                username,
-                "Invalid web login",
-                ip_address=request.remote_addr or "127.0.0.1",
-            )
+            record_failed_login(client_ip)
+            log_audit("LOGIN_FAILED", "auth", username, "Invalid web login", ip_address=client_ip)
             flash("Invalid username or password.", "danger")
             return render_template("login.html"), 401
 
+        clear_failed_logins(client_ip)
         session.clear()
         session["user_id"] = user["id"]
         session["role"] = user["role"]
@@ -70,7 +76,7 @@ def login():
             user["id"],
             f"Web login as {user['role']}",
             actor_id=user["id"],
-            ip_address=request.remote_addr or "127.0.0.1",
+            ip_address=client_ip,
         )
         return redirect(url_for("web.dashboard"))
 
@@ -88,6 +94,9 @@ def register():
         identifier_no = (request.form.get("identifier_no") or "").strip()
         if not all([username, email, password, full_name, identifier_no]):
             flash("All fields are required.", "warning")
+            return render_template("register.html"), 400
+        if len(password) < 8:
+            flash("Password must be at least 8 characters.", "warning")
             return render_template("register.html"), 400
 
         try:
@@ -131,7 +140,7 @@ def logout():
 @web_bp.route("/dashboard")
 @login_required
 def dashboard():
-    """Role-aware portal dashboard."""
+    """Role-aware portal dashboard with strict data scoping."""
     user = load_current_user()
     db = get_db()
 
@@ -227,15 +236,8 @@ def dashboard():
             """
         ).fetchall()
 
-    documents = db.execute(
-        """
-        SELECT id, title, filename, visibility, owner_id, uploaded_at
-        FROM documents
-        WHERE ? = 'admin' OR owner_id = ? OR visibility IN ('course', 'public')
-        ORDER BY id
-        """,
-        (user["role"], user["id"]),
-    ).fetchall()
+    all_docs = db.execute("SELECT * FROM documents ORDER BY id").fetchall()
+    documents = [d for d in all_docs if _can_access_document(user, d)]
 
     return render_template(
         "dashboard.html",
@@ -253,7 +255,7 @@ def dashboard():
 @web_bp.route("/courses")
 @login_required
 def courses():
-    """Course catalog page with search (VULN-04: unsafe SQL interpolation when q is set)."""
+    """Course catalog page using parameterized search (VULN-04 mitigation)."""
     user = load_current_user()
     q = (request.args.get("q") or "").strip()
     db = get_db()
@@ -265,10 +267,13 @@ def courses():
         JOIN courses c ON c.id = co.course_id
         JOIN users u ON u.id = co.faculty_id
     """
+    params: list = []
     if q:
-        sql += f" WHERE c.code LIKE '%{q}%' OR c.title LIKE '%{q}%'"
+        sql += " WHERE c.code LIKE ? OR c.title LIKE ?"
+        like = f"%{q}%"
+        params.extend([like, like])
     sql += " ORDER BY c.code"
-    rows = db.execute(sql).fetchall()
+    rows = db.execute(sql, params).fetchall()
 
     faculty_list = []
     student_enrollments = {}
@@ -343,7 +348,6 @@ def delete_course_web(offering_id: int):
     if not ok:
         flash(msg, "warning")
         return redirect(url_for("web.courses"))
-
     log_audit(
         "COURSE_DELETED",
         "course_offering",
@@ -359,9 +363,9 @@ def delete_course_web(offering_id: int):
 @web_bp.route("/courses/<int:offering_id>/notice", methods=["POST"])
 @roles_required("faculty", "admin")
 def update_notice_web(offering_id: int):
-    """Update course notice board from UI (VULN-05: Stored XSS + VULN-06: no CSRF)."""
+    """Update course notice board (CSRF-protected; auto-escaped in template)."""
     user = load_current_user()
-    notice = request.form.get("notice_board", "")
+    notice = (request.form.get("notice_board") or "").strip()
     db = get_db()
     offering = db.execute("SELECT * FROM course_offerings WHERE id = ?", (offering_id,)).fetchone()
     if offering is None:
@@ -388,7 +392,7 @@ def update_notice_web(offering_id: int):
 @web_bp.route("/enrollments/request", methods=["POST"])
 @login_required
 def request_enrollment_web():
-    """Submit enrollment request from web UI (VULN-06: no CSRF token)."""
+    """Submit enrollment request (CSRF-protected + capacity check)."""
     user = load_current_user()
     if user["role"] != "student":
         flash("Only students can submit self-enrollment requests.", "warning")
@@ -400,6 +404,19 @@ def request_enrollment_web():
         return redirect(url_for("web.courses"))
 
     db = get_db()
+    offering = db.execute("SELECT * FROM course_offerings WHERE id = ?", (offering_id,)).fetchone()
+    if offering is None:
+        flash("Course offering not found.", "danger")
+        return redirect(url_for("web.courses"))
+
+    cnt = db.execute(
+        "SELECT COUNT(*) AS cnt FROM enrollments WHERE offering_id = ? AND status IN ('pending', 'enrolled')",
+        (offering_id,),
+    ).fetchone()["cnt"]
+    if cnt >= offering["capacity"]:
+        flash("Course offering is at full capacity.", "warning")
+        return redirect(url_for("web.courses"))
+
     try:
         cursor = db.execute(
             "INSERT INTO enrollments (student_id, offering_id, status) VALUES (?, ?, 'pending')",
@@ -424,9 +441,22 @@ def request_enrollment_web():
 @web_bp.route("/enrollments/<int:enrollment_id>/approve", methods=["POST"])
 @roles_required("faculty", "admin")
 def approve_enrollment_web(enrollment_id: int):
-    """Approve a pending enrollment from dashboard."""
+    """Approve a pending enrollment from dashboard with ownership check."""
     user = load_current_user()
     db = get_db()
+    row = db.execute(
+        """
+        SELECT e.*, co.faculty_id
+        FROM enrollments e
+        JOIN course_offerings co ON co.id = e.offering_id
+        WHERE e.id = ?
+        """,
+        (enrollment_id,),
+    ).fetchone()
+    if row is None or (user["role"] == "faculty" and row["faculty_id"] != user["id"]):
+        flash("Unauthorized enrollment action.", "danger")
+        return redirect(url_for("web.dashboard"))
+
     db.execute("UPDATE enrollments SET status = 'enrolled' WHERE id = ?", (enrollment_id,))
     db.commit()
     log_audit(
@@ -444,12 +474,33 @@ def approve_enrollment_web(enrollment_id: int):
 @web_bp.route("/grades/<int:grade_id>/update", methods=["POST"])
 @roles_required("faculty", "admin")
 def update_grade_web(grade_id: int):
-    """Update and optionally publish a student grade from faculty dashboard."""
+    """Update and optionally publish a student grade with range and ownership checks."""
     user = load_current_user()
     score = request.form.get("score", type=float)
     letter = (request.form.get("letter_grade") or "").strip()
     published = 1 if request.form.get("published") == "on" else 0
+    if score is not None and (score < 0.0 or score > 100.0):
+        flash("Score must be between 0 and 100.", "danger")
+        return redirect(url_for("web.dashboard"))
+    if letter and letter not in VALID_LETTERS:
+        flash("Invalid letter grade.", "danger")
+        return redirect(url_for("web.dashboard"))
+
     db = get_db()
+    row = db.execute(
+        """
+        SELECT g.*, co.faculty_id
+        FROM grades g
+        JOIN enrollments e ON e.id = g.enrollment_id
+        JOIN course_offerings co ON co.id = e.offering_id
+        WHERE g.id = ?
+        """,
+        (grade_id,),
+    ).fetchone()
+    if row is None or (user["role"] == "faculty" and row["faculty_id"] != user["id"]):
+        flash("Unauthorized grade modification.", "danger")
+        return redirect(url_for("web.dashboard"))
+
     db.execute(
         "UPDATE grades SET score = ?, letter_grade = ?, published = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?",
         (score, letter, published, user["id"], grade_id),
@@ -470,7 +521,7 @@ def update_grade_web(grade_id: int):
 @web_bp.route("/profile/update", methods=["POST"])
 @login_required
 def update_profile_web():
-    """Update user profile (VULN-06: no CSRF token)."""
+    """Update own profile (CSRF-protected; strict allowlist)."""
     user = load_current_user()
     full_name = (request.form.get("full_name") or user["full_name"]).strip()
     email = (request.form.get("email") or user["email"]).strip().lower()
@@ -541,7 +592,6 @@ def admin_delete_user_web(user_id: int):
     if not ok:
         flash(msg, "warning")
         return redirect(url_for("web.dashboard"))
-
     log_audit(
         "ADMIN_USER_DELETED",
         "user",
@@ -557,7 +607,7 @@ def admin_delete_user_web(user_id: int):
 @web_bp.route("/documents/upload", methods=["POST"])
 @login_required
 def upload_document_web():
-    """Handle document upload from dashboard (VULN-08: unrestricted file types)."""
+    """Handle document upload with extension allowlist and UUID filename (VULN-08 mitigation)."""
     user = load_current_user()
     uploaded = request.files.get("file")
     if not uploaded or not uploaded.filename:
@@ -565,6 +615,10 @@ def upload_document_web():
         return redirect(url_for("web.dashboard"))
 
     safe_name = secure_filename(uploaded.filename) or "upload.bin"
+    if not _is_allowed_upload(safe_name):
+        flash("File type not allowed. Permitted: pdf, txt, png, jpg, jpeg, docx, csv.", "danger")
+        return redirect(url_for("web.dashboard"))
+
     title = (request.form.get("title") or safe_name).strip()
     visibility = request.form.get("visibility", "private")
     if visibility not in ("private", "course", "public"):
@@ -572,7 +626,7 @@ def upload_document_web():
 
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"])
     upload_dir.mkdir(parents=True, exist_ok=True)
-    target_path = upload_dir / f"u{user['id']}_{safe_name}"
+    target_path = upload_dir / f"{uuid4().hex}_{safe_name}"
     uploaded.save(str(target_path))
 
     db = get_db()
@@ -607,24 +661,30 @@ def upload_document_web():
 @web_bp.route("/documents/<int:doc_id>/download")
 @login_required
 def download_document_web(doc_id: int):
-    """Download a document from the web UI."""
+    """Download an authorized document strictly as an attachment."""
+    user = load_current_user()
     db = get_db()
     doc = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if doc is None:
         flash("Document not found.", "danger")
         return redirect(url_for("web.dashboard"))
+    if not _can_access_document(user, doc):
+        return "Forbidden", 403
     return send_file(doc["stored_path"], as_attachment=True, download_name=doc["filename"])
 
 
 @web_bp.route("/documents/<int:doc_id>/view")
 @login_required
 def view_document_web(doc_id: int):
-    """Serve uploaded file inline in browser (VULN-08: allows inline HTML/SVG execution)."""
+    """Serve authorized document safely without active HTML/SVG inline execution."""
+    user = load_current_user()
     db = get_db()
     doc = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if doc is None:
         return "Document not found", 404
-    return send_file(doc["stored_path"], mimetype=doc["mime_type"], as_attachment=False)
+    if not _can_access_document(user, doc):
+        return "Forbidden", 403
+    return send_file(doc["stored_path"], as_attachment=True, download_name=doc["filename"])
 
 
 @web_bp.route("/enrollments/<int:enrollment_id>/unenroll", methods=["POST"])

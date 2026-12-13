@@ -85,3 +85,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     ip_address TEXT NOT NULL DEFAULT '127.0.0.1',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

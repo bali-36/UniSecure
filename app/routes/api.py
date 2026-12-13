@@ -1,7 +1,8 @@
-"""REST API endpoints for UniSecure (Phase 2 Complete Vulnerable Version)."""
+"""Hardened REST API endpoints for UniSecure (Phase 3)."""
 
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 from flask import Blueprint, current_app, jsonify, request, send_file, session
 from werkzeug.security import generate_password_hash
@@ -16,26 +17,72 @@ from app.models.db import (
 )
 from app.services.auth_service import (
     authenticate_user,
+    clear_failed_logins,
+    is_rate_limited,
     issue_jwt_token,
     load_current_user,
     login_required,
+    record_failed_login,
     register_student,
+    revoke_jwt_token,
     roles_required,
     serialize_user,
 )
 
 api_bp = Blueprint("api", __name__)
 
+VALID_LETTERS = {"A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D", "F"}
+VALID_TRANSITIONS = {
+    "pending": {"enrolled", "dropped"},
+    "enrolled": {"dropped", "completed"},
+    "dropped": set(),
+    "completed": set(),
+}
+
+
+def _can_access_document(user, doc) -> bool:
+    """Enforce document ownership, role, and course enrollment checks (VULN-02)."""
+    if user["role"] == "admin" or doc["owner_id"] == user["id"]:
+        return True
+    if doc["visibility"] == "public":
+        return True
+    if doc["visibility"] == "course" and doc["offering_id"] is not None:
+        db = get_db()
+        if user["role"] == "faculty":
+            assigned = db.execute(
+                "SELECT 1 FROM course_offerings WHERE id = ? AND faculty_id = ?",
+                (doc["offering_id"], user["id"]),
+            ).fetchone()
+            return assigned is not None
+        enrolled = db.execute(
+            "SELECT 1 FROM enrollments WHERE offering_id = ? AND student_id = ? AND status IN ('enrolled', 'completed')",
+            (doc["offering_id"], user["id"]),
+        ).fetchone()
+        return enrolled is not None
+    return False
+
+
+def _is_allowed_upload(filename: str) -> bool:
+    """Allow only safe document extensions (VULN-08 mitigation)."""
+    if "." not in filename:
+        return False
+    ext = filename.rsplit(".", 1)[1].lower()
+    return ext in current_app.config.get("ALLOWED_UPLOAD_EXTENSIONS", set())
+
 
 @api_bp.route("/health", methods=["GET"])
 def health():
     """Public health check endpoint."""
-    return jsonify({"status": "ok", "service": "UniSecure", "phase": "2-vulnerable"})
+    return jsonify({"status": "ok", "service": "UniSecure", "phase": "3-hardened"})
 
 
 @api_bp.route("/auth/login", methods=["POST"])
 def api_login():
-    """Authenticate a user and establish both session cookie and Bearer JWT."""
+    """Authenticate user with rate limiting and return session + jti-tracked JWT."""
+    client_ip = request.remote_addr or "127.0.0.1"
+    if is_rate_limited(client_ip):
+        return jsonify({"error": "Too many failed login attempts. Try again shortly."}), 429
+
     data = request.get_json(silent=True) or {}
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
@@ -44,15 +91,11 @@ def api_login():
 
     user = authenticate_user(username, password)
     if user is None:
-        log_audit(
-            "LOGIN_FAILED",
-            "auth",
-            username,
-            "Invalid credentials",
-            ip_address=request.remote_addr or "127.0.0.1",
-        )
+        record_failed_login(client_ip)
+        log_audit("LOGIN_FAILED", "auth", username, "Invalid credentials", ip_address=client_ip)
         return jsonify({"error": "Invalid credentials"}), 401
 
+    clear_failed_logins(client_ip)
     session.clear()
     session["user_id"] = user["id"]
     session["role"] = user["role"]
@@ -64,19 +107,21 @@ def api_login():
         user["id"],
         f"Logged in via API as {user['role']}",
         actor_id=user["id"],
-        ip_address=request.remote_addr or "127.0.0.1",
+        ip_address=client_ip,
     )
     return jsonify({"token": token, "user": serialize_user(user)})
 
 
 @api_bp.route("/auth/register", methods=["POST"])
 def api_register():
-    """Register a new student account."""
+    """Register a new student account (role always forced to student)."""
     data = request.get_json(silent=True) or {}
     required = ("username", "email", "password", "full_name", "identifier_no")
     missing = [k for k in required if not (data.get(k) or "").strip()]
     if missing:
         return jsonify({"error": f"Missing required fields: {', '.join(missing)}"}), 400
+    if len(data["password"]) < 8:
+        return jsonify({"error": "Password must be at least 8 characters."}), 400
 
     try:
         user = register_student(
@@ -104,13 +149,18 @@ def api_register():
 @api_bp.route("/auth/logout", methods=["POST"])
 @login_required
 def api_logout():
-    """Clear server session cookie (VULN-01: issued JWTs remain unrevoked until expiry)."""
+    """Revoke Bearer JWT jti and clear Flask session cookie (VULN-01 mitigation)."""
     user = load_current_user()
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+        revoke_jwt_token(token)
+
     log_audit(
         "LOGOUT",
         "user",
         user["id"],
-        "Session cleared via API (stateless JWT not revoked)",
+        "Session cleared and JWT revoked",
         actor_id=user["id"],
         ip_address=request.remote_addr or "127.0.0.1",
     )
@@ -121,7 +171,7 @@ def api_logout():
 @api_bp.route("/auth/me", methods=["GET"])
 @login_required
 def api_me():
-    """Return profile of the currently authenticated user."""
+    """Return non-sensitive profile of authenticated user."""
     user = load_current_user()
     return jsonify({"user": serialize_user(user)})
 
@@ -129,25 +179,35 @@ def api_me():
 @api_bp.route("/profile", methods=["GET", "PATCH"])
 @login_required
 def api_profile():
-    """View or update profile (VULN-09: excessive data exposure + mass assignment)."""
+    """View or update own profile safely (VULN-09 mitigation: strict allowlist + minimized output)."""
     user = load_current_user()
     db = get_db()
 
     if request.method == "GET":
-        # VULN-09 (Excessive Data Exposure): returns raw row including password_hash.
         row = db.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
-        return jsonify({"profile": dict(row)})
+        return jsonify({"profile": serialize_user(row)})
 
     data = request.get_json(silent=True) or {}
-    # VULN-09 (Mass Assignment): updates arbitrary columns without an allowlist (e.g., role, is_active).
-    allowed_in_vulnerable = ("full_name", "email", "role", "department_id", "is_active")
-    updates = {k: data[k] for k in data if k in allowed_in_vulnerable}
+    restricted = set(data.keys()) - {"full_name", "email"}
+    if restricted:
+        log_audit(
+            "MASS_ASSIGNMENT_BLOCKED",
+            "user",
+            user["id"],
+            f"Blocked restricted fields: {', '.join(sorted(restricted))}",
+            actor_id=user["id"],
+            ip_address=request.remote_addr or "127.0.0.1",
+        )
+        return jsonify({"error": f"Forbidden: restricted fields cannot be modified ({', '.join(sorted(restricted))})"}), 403
+
+    updates = {k: str(data[k]).strip() for k in ("full_name", "email") if k in data and str(data[k]).strip()}
     if not updates:
-        return jsonify({"error": "No updatable fields provided"}), 400
+        return jsonify({"error": "No valid updatable fields provided"}), 400
+    if "email" in updates:
+        updates["email"] = updates["email"].lower()
 
     set_clause = ", ".join(f"{col} = ?" for col in updates)
-    values = list(updates.values()) + [user["id"]]
-    db.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+    db.execute(f"UPDATE users SET {set_clause} WHERE id = ?", list(updates.values()) + [user["id"]])
     db.commit()
 
     updated = db.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
@@ -155,7 +215,7 @@ def api_profile():
         "PROFILE_UPDATED",
         "user",
         user["id"],
-        f"Updated fields: {', '.join(updates.keys())}",
+        f"Updated safe fields: {', '.join(updates.keys())}",
         actor_id=user["id"],
         ip_address=request.remote_addr or "127.0.0.1",
     )
@@ -165,7 +225,7 @@ def api_profile():
 @api_bp.route("/courses", methods=["GET"])
 @login_required
 def list_courses():
-    """List course offerings with search (VULN-04: SQL Injection via unsafe filter)."""
+    """List course offerings using parameterized search (VULN-04 mitigation)."""
     q = (request.args.get("q") or "").strip()
     db = get_db()
     sql = """
@@ -178,11 +238,13 @@ def list_courses():
         JOIN users u ON u.id = co.faculty_id
         JOIN departments d ON d.id = c.department_id
     """
+    params: list = []
     if q:
-        # VULN-04: Direct string interpolation enables UNION SELECT SQL injection.
-        sql += f" WHERE c.code LIKE '%{q}%' OR c.title LIKE '%{q}%'"
+        sql += " WHERE c.code LIKE ? OR c.title LIKE ?"
+        like = f"%{q}%"
+        params.extend([like, like])
     sql += " ORDER BY c.code"
-    rows = db.execute(sql).fetchall()
+    rows = db.execute(sql, params).fetchall()
     return jsonify({"courses": [dict(r) for r in rows]})
 
 
@@ -220,26 +282,6 @@ def create_course_api():
     return jsonify({"offering_id": offering_id, "code": code.upper(), "title": title}), 201
 
 
-@api_bp.route("/courses/<int:offering_id>", methods=["DELETE"])
-@roles_required("faculty", "admin")
-def delete_course_api(offering_id: int):
-    """Remove a course offering (faculty or admin)."""
-    user = load_current_user()
-    ok, msg = delete_course_offering(offering_id)
-    if not ok:
-        return jsonify({"error": msg}), 404
-
-    log_audit(
-        "COURSE_DELETED",
-        "course_offering",
-        offering_id,
-        msg,
-        actor_id=user["id"],
-        ip_address=request.remote_addr or "127.0.0.1",
-    )
-    return jsonify({"message": msg})
-
-
 @api_bp.route("/courses/<int:offering_id>", methods=["GET"])
 @login_required
 def get_course(offering_id: int):
@@ -262,13 +304,32 @@ def get_course(offering_id: int):
     return jsonify({"course": dict(row)})
 
 
+@api_bp.route("/courses/<int:offering_id>", methods=["DELETE"])
+@roles_required("faculty", "admin")
+def delete_course_api(offering_id: int):
+    """Remove a course offering (faculty or admin)."""
+    user = load_current_user()
+    ok, msg = delete_course_offering(offering_id)
+    if not ok:
+        return jsonify({"error": msg}), 404
+    log_audit(
+        "COURSE_DELETED",
+        "course_offering",
+        offering_id,
+        msg,
+        actor_id=user["id"],
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    return jsonify({"message": msg})
+
+
 @api_bp.route("/courses/<int:offering_id>/notice", methods=["POST"])
 @roles_required("faculty", "admin")
 def update_course_notice(offering_id: int):
-    """Update course notice board (VULN-05: Stored XSS when rendered unsafely in dashboard)."""
+    """Update course notice board (stored as plain text; auto-escaped in template)."""
     user = load_current_user()
     data = request.get_json(silent=True) or {}
-    notice = data.get("notice_board", "")
+    notice = str(data.get("notice_board", "")).strip()
     db = get_db()
     offering = db.execute("SELECT * FROM course_offerings WHERE id = ?", (offering_id,)).fetchone()
     if offering is None:
@@ -316,7 +377,7 @@ def list_enrollments():
 @api_bp.route("/enrollments", methods=["POST"])
 @roles_required("student", "admin")
 def create_enrollment():
-    """Submit enrollment request (VULN-10: trusts client-supplied status & skips capacity if status='enrolled')."""
+    """Submit enrollment request (VULN-10 mitigation: force pending for students + capacity check)."""
     user = load_current_user()
     data = request.get_json(silent=True) or {}
     offering_id = data.get("offering_id")
@@ -329,23 +390,22 @@ def create_enrollment():
     if offering is None:
         return jsonify({"error": "Course offering not found"}), 404
 
-    # VULN-10 (Business Logic): Client can pass status='enrolled' directly, skipping approval and capacity check.
-    requested_status = data.get("status", "pending")
-    if requested_status not in ("pending", "enrolled", "dropped", "completed"):
-        requested_status = "pending"
+    current_count = db.execute(
+        "SELECT COUNT(*) AS cnt FROM enrollments WHERE offering_id = ? AND status IN ('pending', 'enrolled')",
+        (offering_id,),
+    ).fetchone()["cnt"]
+    if current_count >= offering["capacity"]:
+        return jsonify({"error": "Course offering is at full capacity"}), 409
 
-    if requested_status == "pending":
-        current_count = db.execute(
-            "SELECT COUNT(*) AS cnt FROM enrollments WHERE offering_id = ? AND status IN ('pending', 'enrolled')",
-            (offering_id,),
-        ).fetchone()["cnt"]
-        if current_count >= offering["capacity"]:
-            return jsonify({"error": "Course offering is at full capacity"}), 409
+    # Students always start in 'pending' status regardless of client payload
+    status = "pending" if user["role"] == "student" else data.get("status", "pending")
+    if status not in ("pending", "enrolled"):
+        status = "pending"
 
     try:
         cursor = db.execute(
             "INSERT INTO enrollments (student_id, offering_id, status) VALUES (?, ?, ?)",
-            (student_id, offering_id, requested_status),
+            (student_id, offering_id, status),
         )
         db.commit()
     except sqlite3.IntegrityError:
@@ -356,7 +416,7 @@ def create_enrollment():
         "ENROLLMENT_REQUESTED",
         "enrollment",
         enrollment["id"],
-        f"Student {student_id} created enrollment ({requested_status}) for offering {offering_id}",
+        f"Student {student_id} requested offering {offering_id} ({status})",
         actor_id=user["id"],
         ip_address=request.remote_addr or "127.0.0.1",
     )
@@ -364,19 +424,29 @@ def create_enrollment():
 
 
 @api_bp.route("/enrollments/<int:enrollment_id>/status", methods=["PATCH"])
-@login_required
+@roles_required("faculty", "admin")
 def update_enrollment_status(enrollment_id: int):
-    """Approve or update enrollment status (VULN-10: missing role & state-transition check)."""
+    """Approve or transition enrollment status with role, ownership, and workflow checks."""
     user = load_current_user()
     data = request.get_json(silent=True) or {}
     new_status = data.get("status")
-    if new_status not in ("pending", "enrolled", "dropped", "completed"):
-        return jsonify({"error": "Invalid status"}), 400
 
     db = get_db()
-    row = db.execute("SELECT * FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()
+    row = db.execute(
+        """
+        SELECT e.*, co.faculty_id
+        FROM enrollments e
+        JOIN course_offerings co ON co.id = e.offering_id
+        WHERE e.id = ?
+        """,
+        (enrollment_id,),
+    ).fetchone()
     if row is None:
         return jsonify({"error": "Enrollment not found"}), 404
+    if user["role"] == "faculty" and row["faculty_id"] != user["id"]:
+        return jsonify({"error": "Forbidden: not assigned to this course offering"}), 403
+    if new_status not in VALID_TRANSITIONS.get(row["status"], set()):
+        return jsonify({"error": f"Invalid state transition from {row['status']} to {new_status}"}), 400
 
     db.execute("UPDATE enrollments SET status = ? WHERE id = ?", (new_status, enrollment_id))
     db.commit()
@@ -385,7 +455,7 @@ def update_enrollment_status(enrollment_id: int):
         "ENROLLMENT_STATUS_UPDATED",
         "enrollment",
         enrollment_id,
-        f"Status changed to {new_status}",
+        f"Transitioned {row['status']} -> {new_status}",
         actor_id=user["id"],
         ip_address=request.remote_addr or "127.0.0.1",
     )
@@ -395,7 +465,7 @@ def update_enrollment_status(enrollment_id: int):
 @api_bp.route("/enrollments/<int:enrollment_id>", methods=["GET"])
 @login_required
 def get_enrollment(enrollment_id: int):
-    """Retrieve a single enrollment record."""
+    """Retrieve a single enrollment record with ownership/role check."""
     user = load_current_user()
     db = get_db()
     row = db.execute(
@@ -447,11 +517,13 @@ def delete_enrollment_api(enrollment_id: int):
 @api_bp.route("/students/<int:student_id>/grades", methods=["GET"])
 @login_required
 def get_student_grades(student_id: int):
-    """Retrieve grades for a student (VULN-02: Horizontal BOLA/IDOR - missing student_id ownership check)."""
+    """Retrieve grades with strict object-level authorization (VULN-02 mitigation)."""
+    user = load_current_user()
+    if user["role"] == "student" and user["id"] != student_id:
+        return jsonify({"error": "Forbidden: cannot view another student's grades"}), 403
+
     db = get_db()
-    # VULN-02: Any authenticated user can query any student_id and see both published and unpublished grades.
-    rows = db.execute(
-        """
+    sql = """
         SELECT g.id AS grade_id, g.enrollment_id, g.score, g.letter_grade, g.published,
                g.updated_at, c.code AS course_code, c.title AS course_title, co.semester
         FROM grades g
@@ -459,16 +531,22 @@ def get_student_grades(student_id: int):
         JOIN course_offerings co ON co.id = e.offering_id
         JOIN courses c ON c.id = co.course_id
         WHERE e.student_id = ?
-        """,
-        (student_id,),
-    ).fetchall()
+    """
+    params: list = [student_id]
+    if user["role"] == "student":
+        sql += " AND g.published = 1"
+    elif user["role"] == "faculty":
+        sql += " AND co.faculty_id = ?"
+        params.append(user["id"])
+
+    rows = db.execute(sql, params).fetchall()
     return jsonify({"student_id": student_id, "grades": [dict(r) for r in rows]})
 
 
 @api_bp.route("/grades/<int:grade_id>", methods=["PATCH"])
 @roles_required("faculty", "admin")
 def update_grade(grade_id: int):
-    """Update a student's grade (VULN-10: no score range check 0-100; chained target after escalation)."""
+    """Update a student's grade with bounds and letter-grade validation (VULN-10 mitigation)."""
     user = load_current_user()
     db = get_db()
     row = db.execute(
@@ -490,6 +568,17 @@ def update_grade(grade_id: int):
     score = data.get("score", row["score"])
     letter_grade = data.get("letter_grade", row["letter_grade"])
     published = int(bool(data.get("published", row["published"])))
+
+    if score is not None:
+        try:
+            score = float(score)
+        except (TypeError, ValueError):
+            return jsonify({"error": "score must be a number between 0 and 100"}), 400
+        if score < 0.0 or score > 100.0:
+            return jsonify({"error": "score must be between 0 and 100"}), 400
+
+    if letter_grade is not None and letter_grade not in VALID_LETTERS:
+        return jsonify({"error": "Invalid letter_grade value"}), 400
 
     db.execute(
         """
@@ -515,27 +604,18 @@ def update_grade(grade_id: int):
 @api_bp.route("/documents", methods=["GET"])
 @login_required
 def list_documents():
-    """List documents accessible to the current user."""
+    """List only documents the current user is authorized to access."""
     user = load_current_user()
     db = get_db()
-    if user["role"] == "admin":
-        rows = db.execute("SELECT * FROM documents ORDER BY id").fetchall()
-    else:
-        rows = db.execute(
-            """
-            SELECT * FROM documents
-            WHERE owner_id = ? OR visibility IN ('course', 'public')
-            ORDER BY id
-            """,
-            (user["id"],),
-        ).fetchall()
-    return jsonify({"documents": [dict(r) for r in rows]})
+    rows = db.execute("SELECT * FROM documents ORDER BY id").fetchall()
+    visible = [dict(r) for r in rows if _can_access_document(user, r)]
+    return jsonify({"documents": visible})
 
 
 @api_bp.route("/documents", methods=["POST"])
 @login_required
 def upload_document():
-    """Upload a document (VULN-08: no extension allowlist, MIME check, or size limit)."""
+    """Upload document with extension allowlist and UUID filename (VULN-08 mitigation)."""
     user = load_current_user()
     if "file" not in request.files:
         return jsonify({"error": "Multipart file field 'file' is required"}), 400
@@ -545,6 +625,9 @@ def upload_document():
         return jsonify({"error": "Empty filename"}), 400
 
     safe_name = secure_filename(uploaded.filename) or "upload.bin"
+    if not _is_allowed_upload(safe_name):
+        return jsonify({"error": "File type not allowed. Permitted: pdf, txt, png, jpg, jpeg, docx, csv"}), 400
+
     title = (request.form.get("title") or safe_name).strip()
     visibility = request.form.get("visibility", "private")
     if visibility not in ("private", "course", "public"):
@@ -553,7 +636,7 @@ def upload_document():
 
     upload_dir = Path(current_app.config["UPLOAD_FOLDER"])
     upload_dir.mkdir(parents=True, exist_ok=True)
-    target_path = upload_dir / f"u{user['id']}_{safe_name}"
+    target_path = upload_dir / f"{uuid4().hex}_{safe_name}"
     uploaded.save(str(target_path))
 
     db = get_db()
@@ -589,23 +672,19 @@ def upload_document():
 @api_bp.route("/documents/<int:doc_id>", methods=["GET"])
 @login_required
 def get_document(doc_id: int):
-    """Retrieve a document (VULN-02: missing private owner check + VULN-08: inline rendering via ?inline=1)."""
+    """Download an authorized document strictly as an attachment (VULN-02 & VULN-08 mitigation)."""
+    user = load_current_user()
     db = get_db()
     doc = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if doc is None:
         return jsonify({"error": "Document not found"}), 404
+    if not _can_access_document(user, doc):
+        return jsonify({"error": "Forbidden"}), 403
 
     path = Path(doc["stored_path"])
     if not path.exists():
         return jsonify({"error": "Stored file missing on disk"}), 404
-
-    inline = request.args.get("inline") == "1"
-    return send_file(
-        path,
-        mimetype=doc["mime_type"],
-        as_attachment=not inline,
-        download_name=doc["filename"],
-    )
+    return send_file(path, as_attachment=True, download_name=doc["filename"])
 
 
 @api_bp.route("/admin/users", methods=["GET"])
@@ -673,7 +752,6 @@ def admin_delete_user(user_id: int):
     if not ok:
         status = 404 if "not found" in msg.lower() else 400
         return jsonify({"error": msg}), status
-
     log_audit(
         "ADMIN_USER_DELETED",
         "user",
@@ -715,9 +793,9 @@ def admin_update_role(user_id: int):
 
 
 @api_bp.route("/admin/audit", methods=["GET"])
-@login_required
+@roles_required("admin")
 def admin_audit_logs():
-    """Return recent audit log entries (VULN-03: Broken Function Level Auth - missing @roles_required('admin'))."""
+    """Return recent audit log entries (VULN-03 mitigation: admin only)."""
     db = get_db()
     rows = db.execute(
         """

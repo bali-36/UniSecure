@@ -24,6 +24,7 @@
         <span class="role-pill">{{ user.role }}</span>
         <span class="text-light small">{{ user.full_name }}</span>
         <form method="post" action="{{ url_for('web.logout') }}" class="m-0">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button class="btn btn-sm btn-outline-light" type="submit">Sign Out</button>
         </form>
       </div>
